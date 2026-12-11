@@ -8,12 +8,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Find project folder
+
+      # The source lives in a ZIP at the repo root (e.g. nox-health-source.zip).
+      # If package.json is already at the root, this step does nothing.
+      - name: Unpack source ZIP
         run: |
           ls -la
-          DIR="$(dirname "$(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*' | head -n 1)")"
-          echo "Project folder: $DIR"
-          if [ "$DIR" != "." ]; then shopt -s dotglob; cp -r "$DIR"/* .; fi
+          if [ ! -f package.json ]; then
+            ZIP="$(ls -1 *.zip 2>/dev/null | head -n 1)"
+            if [ -z "$ZIP" ]; then echo "No source ZIP and no package.json at the repo root"; exit 1; fi
+            echo "Unpacking $ZIP"
+            rm -rf _src && mkdir _src && unzip -q "$ZIP" -d _src
+            PKG="$(find _src -maxdepth 3 -name package.json -not -path '*/node_modules/*' | head -n 1)"
+            if [ -z "$PKG" ]; then echo "No package.json inside $ZIP"; exit 1; fi
+            cp -a "$(dirname "$PKG")"/. ./
+            rm -rf _src
+          fi
+          ls -la
+
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -35,34 +47,33 @@ jobs:
         working-directory: android
         run: ./gradlew assembleRelease
 
-      # Reuses your keystore if the KEYSTORE_BASE64 and KEYSTORE_PASSWORD repo secrets exist.
-      # Otherwise this run creates a new one and prints it in the run summary.
+      # Uses the KEYSTORE_B64 and KS_PASS repo secrets if both exist (alias: android).
+      # Otherwise this run creates a new keystore and offers it in the SECRETS-TO-COPY artifact.
       - name: Prepare keystore
         env:
-          SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          SECRET_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          SECRET_KS_PASS: ${{ secrets.KS_PASS }}
         run: |
           mkdir -p out
-          if [ -n "$SECRET_KEYSTORE_BASE64" ] && [ -n "$SECRET_KEYSTORE_PASSWORD" ]; then
-            echo "$SECRET_KEYSTORE_BASE64" | base64 -d > out/nox.keystore
-            echo "KS_PASS=$SECRET_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_KS_PASS" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 -d > out/android.keystore
+            echo "SIGN_PASS=$SECRET_KS_PASS" >> "$GITHUB_ENV"
             echo "KS_NEW=false" >> "$GITHUB_ENV"
           else
             PASS="$(openssl rand -hex 16)"
-            keytool -genkeypair -alias nox -keyalg RSA -keysize 2048 -validity 10000 \
+            keytool -genkeypair -alias android -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Nox Health" -storetype PKCS12 \
-              -keystore out/nox.keystore -storepass "$PASS" -keypass "$PASS"
-            echo "KS_PASS=$PASS" >> "$GITHUB_ENV"
+              -keystore out/android.keystore -storepass "$PASS" -keypass "$PASS"
+            echo "SIGN_PASS=$PASS" >> "$GITHUB_ENV"
             echo "KS_NEW=true" >> "$GITHUB_ENV"
           fi
 
       - name: Align and sign APK
         run: |
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          "$BT/zipalign" -p -f 4 "$UNSIGNED" out/aligned.apk
-          "$BT/apksigner" sign --ks out/nox.keystore --ks-key-alias nox \
-            --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
+          "$BT/zipalign" -p -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk out/aligned.apk
+          "$BT/apksigner" sign --ks out/android.keystore --ks-key-alias android \
+            --ks-pass "pass:$SIGN_PASS" --key-pass "pass:$SIGN_PASS" \
             --out out/Nox-Health.apk out/aligned.apk
           "$BT/apksigner" verify out/Nox-Health.apk
           rm out/aligned.apk
@@ -73,28 +84,19 @@ jobs:
           "$BT/aapt2" dump permissions out/Nox-Health.apk | tee permissions.txt
           if grep -E "INTERNET|NETWORK_STATE|WIFI_STATE" permissions.txt; then echo "Network permission found"; exit 1; fi
 
-      - name: Publish keystore details
+      - name: Prepare secrets to copy
+        if: env.KS_NEW == 'true'
         run: |
-          base64 -w0 out/nox.keystore > out/keystore-base64.txt
-          printf '%s' "$KS_PASS" > out/keystore-password.txt
+          mkdir -p secrets
+          base64 -w0 out/android.keystore > secrets/KEYSTORE_B64.txt
+          printf '%s' "$SIGN_PASS" > secrets/KS_PASS.txt
           {
-            if [ "$KS_NEW" = "true" ]; then
-              echo "## New signing keystore"
-              echo "Save both values now. Add them as repo secrets \`KEYSTORE_BASE64\` and \`KEYSTORE_PASSWORD\` so future builds are signed with the same key and can update the installed app."
-            else
-              echo "## Signed with your saved keystore"
-            fi
-            echo
-            echo "### Keystore (base64)"
-            echo '```'
-            cat out/keystore-base64.txt
-            echo
-            echo '```'
-            echo "### Password"
-            echo '```'
-            cat out/keystore-password.txt
-            echo
-            echo '```'
+            echo "## New signing keystore"
+            echo "Save as repo secrets \`KEYSTORE_B64\` and \`KS_PASS\` so future builds keep the same key."
+            echo "### KEYSTORE_B64"
+            echo '```'; cat secrets/KEYSTORE_B64.txt; echo; echo '```'
+            echo "### KS_PASS"
+            echo '```'; cat secrets/KS_PASS.txt; echo; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
@@ -102,8 +104,7 @@ jobs:
           name: Nox-Health-APK
           path: out/Nox-Health.apk
       - uses: actions/upload-artifact@v4
+        if: env.KS_NEW == 'true'
         with:
-          name: Nox-Health-keystore
-          path: |
-            out/keystore-base64.txt
-            out/keystore-password.txt
+          name: SECRETS-TO-COPY
+          path: secrets/
