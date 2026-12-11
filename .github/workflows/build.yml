@@ -8,6 +8,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Find project folder
+        run: |
+          ls -la
+          DIR="$(dirname "$(find . -maxdepth 3 -name package.json -not -path '*/node_modules/*' | head -n 1)")"
+          echo "Project folder: $DIR"
+          if [ "$DIR" != "." ]; then shopt -s dotglob; cp -r "$DIR"/* .; fi
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
