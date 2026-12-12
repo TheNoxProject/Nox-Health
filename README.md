@@ -62,7 +62,3 @@ native/android/       Java plugins and Android resources
 scripts/              audit-offline.mjs and prepare-android.mjs
 capacitor.config.ts   Capacitor settings
 ```
-
-4. Download the `Nox-Health-APK` artifact from the finished run and install `Nox-Health.apk` on your phone.
-
-Toolchain: Node 24, bun, Java 21.
