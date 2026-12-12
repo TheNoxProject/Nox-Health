@@ -63,34 +63,6 @@ scripts/              audit-offline.mjs and prepare-android.mjs
 capacitor.config.ts   Capacitor settings
 ```
 
-## Building the APK on GitHub
-
-1. Keep the repository **private** (see signing below).
-2. Put `nox-health-source.zip` and `.github/workflows/build.yml` in the repo. A push to `main` starts the build, or run it from the Actions tab.
-3. The workflow unpacks the ZIP, installs with bun, runs the offline audit, type check and tests, builds the web app, generates the Android project, signs the APK and checks its permissions.
 4. Download the `Nox-Health-APK` artifact from the finished run and install `Nox-Health.apk` on your phone.
 
 Toolchain: Node 24, bun, Java 21.
-
-### Signing
-
-- If the repo secrets `KEYSTORE_B64` and `KS_PASS` exist, the workflow signs with that key (alias `android`).
-- If they don't, it creates a new keystore and publishes a `SECRETS-TO-COPY` artifact plus a run summary containing both values. Save them as repo secrets so every later build uses the same key and the app can update in place.
-- Anyone who can read the artifact or the repo can read these values, so keep the repo private and delete the artifact once saved.
-
-## Updating the app
-
-Replace `nox-health-source.zip` at the repo root with the new one, commit, and let the workflow run.
-
-## Local development
-
-```
-bun install
-bun run dev          # web preview
-bun run typecheck
-bun run test
-bun run audit:offline
-bun run build
-```
-
-Phone reminders, the biometric lock and the screenshot shield only work in the Android app, not in a browser.
